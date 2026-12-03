@@ -20,9 +20,9 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 // getCookie читает значение cookie (нужно для csrf-токена).
 const getCookie = n => (document.cookie.split('; ').find(c => c.startsWith(n + '=')) || '').split('=')[1] || '';
 // fmt форматирует дату и время по-русски.
-const fmt = iso => new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const fmt = iso => new Date(iso).toLocaleString('ru-RU', { timeZone: 'Europe/Samara', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 // today возвращает сегодняшнюю дату в формате ГГГГ-ММ-ДД.
-const today = () => new Date().toLocaleDateString('sv-SE');
+const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Samara' });
 const $ = s => app.querySelector(s);
 
 // api отправляет запрос к серверу; для изменяющих запросов добавляет CSRF-заголовок.
@@ -158,7 +158,7 @@ async function book(params) {
   app.innerHTML = `<h2>Запись на приём</h2><div class="panel form">
     <label>Специализация</label><select id="spec"><option value="">Все</option>${specs.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
     <label>Врач</label><select id="doc"></select>
-    <label>Дата</label><input type="date" id="date" min="${today()}" value="${today()}">
+    <p class="hint">Запись на первичную консультацию (30 минут). Время клиники — Самара.</p><label>Дата</label><input type="date" id="date" min="${today()}" value="${today()}">
     <div class="msg" id="msg"></div></div><div class="slots" id="slots"></div>`;
   const spec = $('#spec'), doc = $('#doc'), date = $('#date'), slots = $('#slots'), msg = $('#msg');
 
@@ -171,7 +171,7 @@ async function book(params) {
     if (!doc.value || !date.value) return;
     const list = await api(`/doctors/${doc.value}/slots?date=${date.value}`);
     if (!list.length) { slots.innerHTML = '<p>На эту дату свободного времени нет.</p>'; return; }
-    slots.innerHTML = list.map(t => `<button data-t="${t}">${new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</button>`).join('');
+    slots.innerHTML = list.map(t => `<button data-t="${t}">${new Date(t).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Samara', hour: '2-digit', minute: '2-digit' })}</button>`).join('');
     slots.querySelectorAll('button').forEach(b => b.onclick = async () => {
       if (!me) { location.hash = '#/login'; return; }
       if (me.role !== 'patient') { msg.textContent = 'Записываться могут только пациенты.'; return; }
@@ -212,14 +212,14 @@ async function cabinet() {
   const list = await api('/appointments/my');
   app.innerHTML = `<h2>Мои записи</h2><table><tr><th>Дата</th><th>Врач</th><th>Статус</th><th></th></tr>${list.map(a => `<tr>
     <td>${fmt(a.starts_at)}</td><td>${esc(a.doctor)} (${esc(a.specialization)})</td><td>${APPT[a.status]}</td><td>
-    ${a.status === 'scheduled' ? `<button class="secondary" data-resched="${a.id}" data-doc="${a.doctor_id}">Перенести</button>
+    ${a.status === 'scheduled' ? `<button class="secondary" data-resched="${a.id}" data-doc="${a.doctor_id}" data-minutes="${Math.round((new Date(a.ends_at) - new Date(a.starts_at)) / 60000)}">Перенести</button>
       <button class="danger" data-cancel="${a.id}">Отменить</button>` : ''}
     ${a.status === 'completed' && !a.has_review ? `<button data-review="${a.id}">Оставить отзыв</button>` : ''}</td></tr>`).join('')}</table>
     <div id="resched"></div><div class="msg" id="msg"></div><h2>Моя зубная формула</h2><div id="teeth"></div>`;
   app.querySelectorAll('[data-cancel]').forEach(b => b.onclick = async () => {
     try { await api(`/appointments/${b.dataset.cancel}/cancel`, 'POST'); cabinet(); } catch (e) { $('#msg').textContent = e.message; }
   });
-  app.querySelectorAll('[data-resched]').forEach(b => b.onclick = () => reschedulePanel(+b.dataset.resched, +b.dataset.doc));
+  app.querySelectorAll('[data-resched]').forEach(b => b.onclick = () => reschedulePanel(+b.dataset.resched, +b.dataset.doc, +b.dataset.minutes));
   app.querySelectorAll('[data-review]').forEach(b => b.onclick = async () => {
     const rating = +prompt('Оценка от 1 до 5');
     if (!rating) return;
@@ -231,14 +231,14 @@ async function cabinet() {
 }
 
 // reschedulePanel показывает выбор новой даты и свободных слотов врача для переноса записи.
-function reschedulePanel(apptId, doctorId) {
+function reschedulePanel(apptId, doctorId, minutes) {
   const box = $('#resched');
   box.innerHTML = `<div class="panel form"><h3>Перенос записи</h3><label>Новая дата</label>
     <input type="date" id="rdate" min="${today()}" value="${today()}"><div class="slots" id="rslots"></div><div class="msg" id="rmsg"></div></div>`;
   const load = async () => {
-    const list = await api(`/doctors/${doctorId}/slots?date=${$('#rdate').value}`);
+    const list = await api(`/doctors/${doctorId}/slots?date=${$('#rdate').value}&minutes=${minutes}`);
     $('#rslots').innerHTML = list.length
-      ? list.map(t => `<button data-t="${t}">${new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</button>`).join('')
+      ? list.map(t => `<button data-t="${t}">${new Date(t).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Samara', hour: '2-digit', minute: '2-digit' })}</button>`).join('')
       : '<p>На эту дату свободного времени нет.</p>';
     $('#rslots').querySelectorAll('button').forEach(b => b.onclick = async () => {
       try { await api(`/appointments/${apptId}/reschedule`, 'POST', { starts_at: b.dataset.t }); cabinet(); }
@@ -256,9 +256,9 @@ async function doctorView() {
   const load = async () => {
     const list = await api('/appointments/day?date=' + $('#day').value);
     $('#list').innerHTML = `<table><tr><th>Время</th><th>Пациент</th><th>Статус</th><th></th></tr>${list.map(a => `<tr>
-      <td>${new Date(a.starts_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</td>
-      <td>${esc(a.patient)}</td><td>${APPT[a.status]}</td><td><button data-id="${a.id}" data-p="${a.patient_id}" data-n="${esc(a.patient)}">Открыть</button></td></tr>`).join('')}</table>`;
-    $('#list').querySelectorAll('button').forEach(b => b.onclick = () => openVisit(+b.dataset.id, +b.dataset.p, b.dataset.n, load));
+      <td>${new Date(a.starts_at).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Samara', hour: '2-digit', minute: '2-digit' })}</td>
+      <td>${esc(a.patient)}</td><td>${APPT[a.status]}</td><td>${a.status === 'scheduled' || a.status === 'completed' ? `<button data-id="${a.id}" data-p="${a.patient_id}" data-n="${esc(a.patient)}" data-status="${a.status}">Открыть</button>` : ''}</td></tr>`).join('')}</table>`;
+    $('#list').querySelectorAll('button').forEach(b => b.onclick = () => openVisit(+b.dataset.id, +b.dataset.p, b.dataset.n, load, b.dataset.status === 'scheduled'));
     $('#visit').innerHTML = '';
   };
   $('#day').onchange = load;
@@ -266,16 +266,20 @@ async function doctorView() {
 }
 
 // openVisit показывает форму карты приёма и редактируемую зубную формулу пациента.
-async function openVisit(apptId, patientId, name, reload) {
+async function openVisit(apptId, patientId, name, reload, editable) {
   const services = await api('/services');
   const box = $('#visit');
   box.innerHTML = `<h2>Пациент: ${esc(name)}</h2><div id="teeth"></div>
-    <div class="panel form" style="max-width:none"><h3>Карта приёма</h3>
+    <div class="panel form" id="visit-form" style="max-width:none"><h3>Карта приёма</h3>
     <label>Жалобы</label><textarea id="c" rows="2"></textarea><label>Диагноз</label><textarea id="d" rows="2"></textarea>
     <label>Заметки</label><textarea id="n" rows="2"></textarea><h4>Оказанные услуги</h4><div id="items"></div>
     <p><button class="secondary" id="add">+ Добавить услугу</button></p>
     <p><button id="save">Сохранить и завершить приём</button></p><div class="msg" id="msg"></div></div>`;
-  await teethBlock($('#teeth'), patientId, true);
+  await teethBlock($('#teeth'), patientId, editable);
+  if (!editable) {
+    $('#visit-form').innerHTML = '<p>Приём завершён. Доступна история лечения зубов.</p>';
+    return;
+  }
   const items = $('#items');
   $('#add').onclick = () => {
     const row = document.createElement('div'); row.className = 'row';
@@ -288,7 +292,7 @@ async function openVisit(apptId, patientId, name, reload) {
     try {
       await api(`/appointments/${apptId}/record`, 'POST', { complaints: $('#c').value, diagnosis: $('#d').value, notes: $('#n').value, items: rows });
       $('#msg').className = 'msg ok'; $('#msg').textContent = 'Сохранено';
-      await teethBlock($('#teeth'), patientId, true); reload();
+      await reload();
     } catch (e) { $('#msg').textContent = e.message; }
   };
 }
@@ -327,7 +331,7 @@ async function adminSchedule(box) {
   const load = async () => {
     const list = await api('/admin/appointments?date=' + $('#adate').value);
     $('#alist').innerHTML = list.length ? `<table><tr><th>Время</th><th>Пациент</th><th>Врач</th><th>Статус</th><th></th></tr>${list.map(a => `<tr id="ap-${a.id}" class="${a.id === focusId ? 'hl' : ''}">
-      <td>${new Date(a.starts_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</td><td>${esc(a.patient)}</td>
+      <td>${new Date(a.starts_at).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Samara', hour: '2-digit', minute: '2-digit' })}</td><td>${esc(a.patient)}</td>
       <td>${esc(a.doctor)}</td><td>${APPT[a.status]}</td>
       <td>${a.status === 'scheduled' ? `<button class="danger" data-cancel="${a.id}">Отменить</button>` : ''}</td></tr>`).join('')}</table>`
       : '<p>На эту дату записей нет.</p>';
@@ -346,7 +350,7 @@ async function adminSchedule(box) {
     li.onclick = async () => {
       if (!ev.appointment_id) return;
       focusId = ev.appointment_id;
-      $('#adate').value = new Date(ev.starts_at).toLocaleDateString('sv-SE');
+      $('#adate').value = new Date(ev.starts_at).toLocaleDateString('sv-SE', { timeZone: 'Europe/Samara' });
       await load();
     };
     return li;

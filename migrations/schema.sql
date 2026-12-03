@@ -2,6 +2,7 @@
 -- Запуск: psql -U postgres -d dental -f migrations/schema.sql
 -- Все тестовые пользователи имеют пароль: password123
 
+CREATE EXTENSION IF NOT EXISTS btree_gist;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;  -- для bcrypt-хешей в тестовых данных
 
 DROP TABLE IF EXISTS schedule_events, reviews, visit_services, visit_records, tooth_states,
@@ -73,10 +74,13 @@ CREATE TABLE appointments (
     CHECK (ends_at > starts_at)
 );
 
--- Один врач не может иметь две активные записи на одно время
-CREATE UNIQUE INDEX uq_doctor_slot
-    ON appointments (doctor_id, starts_at)
-    WHERE status IN ('scheduled', 'completed');
+-- Полуоткрытые интервалы [начало, конец): соседние приёмы не конфликтуют.
+ALTER TABLE appointments ADD CONSTRAINT ex_doctor_overlap
+    EXCLUDE USING gist (doctor_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&)
+    WHERE (status IN ('scheduled', 'completed'));
+ALTER TABLE appointments ADD CONSTRAINT ex_patient_overlap
+    EXCLUDE USING gist (patient_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&)
+    WHERE (status IN ('scheduled', 'completed'));
 
 CREATE INDEX idx_appointments_patient ON appointments (patient_id, starts_at);
 
@@ -184,8 +188,10 @@ INSERT INTO appointments (patient_id, doctor_id, starts_at, ends_at, status) VAL
     (1, 1, now() - interval '90 days', now() - interval '90 days' + interval '1 hour',  'completed'),
     (1, 1, now() - interval '60 days', now() - interval '60 days' + interval '45 minutes', 'completed'),
     (1, 2, now() - interval '30 days', now() - interval '30 days' + interval '1 hour',  'completed'),
-    (1, 1, now() + interval '7 days',  now() + interval '7 days' + interval '1 hour',   'scheduled'),
-    (2, 3, now() + interval '3 days',  now() + interval '3 days' + interval '30 minutes', 'scheduled');
+    (1, 1, (date_trunc('week', now() AT TIME ZONE 'Europe/Samara') + interval '7 days 10 hours') AT TIME ZONE 'Europe/Samara',
+           (date_trunc('week', now() AT TIME ZONE 'Europe/Samara') + interval '7 days 10 hours 30 minutes') AT TIME ZONE 'Europe/Samara', 'scheduled'),
+    (2, 3, (date_trunc('week', now() AT TIME ZONE 'Europe/Samara') + interval '8 days 11 hours') AT TIME ZONE 'Europe/Samara',
+           (date_trunc('week', now() AT TIME ZONE 'Europe/Samara') + interval '8 days 11 hours 30 minutes') AT TIME ZONE 'Europe/Samara', 'scheduled');
 
 INSERT INTO visit_records (appointment_id, complaints, diagnosis, notes) VALUES
     (1, 'Боль от сладкого в правом верхнем зубе', 'Средний кариес зуба 16',          'Рекомендована пломба'),

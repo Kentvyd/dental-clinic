@@ -248,6 +248,9 @@ func (h *Handler) AdminSetSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if !lockDoctor(w, ctx, tx, id) {
+		return
+	}
 	if _, err = tx.Exec(ctx, `DELETE FROM doctor_schedules WHERE doctor_id=$1`, id); err != nil {
 		serverError(w, err)
 		return
@@ -263,6 +266,25 @@ func (h *Handler) AdminSetSchedule(w http.ResponseWriter, r *http.Request) {
 			serverError(w, err)
 			return
 		}
+	}
+	var conflict bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM appointments a
+		WHERE a.doctor_id=$1 AND a.status='scheduled' AND a.ends_at > now()
+		AND NOT EXISTS (
+			SELECT 1 FROM doctor_schedules s WHERE s.doctor_id=a.doctor_id
+			AND s.weekday=EXTRACT(ISODOW FROM a.starts_at AT TIME ZONE 'Europe/Samara')
+			AND (a.starts_at AT TIME ZONE 'Europe/Samara')::date=(a.ends_at AT TIME ZONE 'Europe/Samara')::date
+			AND s.start_time <= (a.starts_at AT TIME ZONE 'Europe/Samara')::time
+			AND s.end_time >= (a.ends_at AT TIME ZONE 'Europe/Samara')::time
+		))`, id).Scan(&conflict)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if conflict {
+		writeError(w, http.StatusConflict, "новый график конфликтует с существующими записями")
+		return
 	}
 	if err = tx.Commit(ctx); err != nil {
 		serverError(w, err)

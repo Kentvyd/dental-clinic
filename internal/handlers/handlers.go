@@ -56,6 +56,12 @@ func isUnique(err error) bool {
 	return errors.As(err, &pe) && pe.Code == "23505"
 }
 
+// isBookingConflict распознаёт конфликт уникальности или пересечение интервалов.
+func isBookingConflict(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && (pe.Code == "23505" || pe.Code == "23P01")
+}
+
 // isFK проверяет, что ошибка базы — нарушение внешнего ключа (например, удаление связанной записи).
 func isFK(err error) bool {
 	var pe *pgconn.PgError
