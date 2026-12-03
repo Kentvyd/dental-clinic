@@ -48,3 +48,24 @@ jobs:
             sleep 1
           done
           python3 scripts/smoke_test.py
+      - name: Browser evidence
+        run: |
+          psql -h localhost -U postgres -d dental -v ON_ERROR_STOP=1 -f migrations/schema.sql
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          go build -o /tmp/dental-evidence ./cmd/server
+          PORT=8081 /tmp/dental-evidence > /tmp/dental-evidence.log 2>&1 &
+          # Existing smoke-test server is on 8080. Use a fresh server on 8081.
+          trap 'cat /tmp/dental-evidence.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8081/api/specializations; then break; fi
+            sleep 1
+          done
+          BASE_URL=http://localhost:8081 python3 scripts/browser_evidence.py
+          mkdir -p coursework-evidence/source
+          cp -r cmd internal migrations web scripts go.mod go.sum README.md coursework-evidence/source/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coursework-evidence
+          path: coursework-evidence/
