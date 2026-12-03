@@ -62,10 +62,11 @@ jobs:
             if curl -fsS http://localhost:8081/api/specializations; then break; fi
             sleep 1
           done
-          BASE_URL=http://localhost:8081 python3 scripts/browser_evidence.py
           mkdir -p coursework-evidence/source
           cp -r cmd internal migrations web scripts go.mod go.sum README.md coursework-evidence/source/
+          BASE_URL=http://localhost:8081 python3 scripts/browser_evidence.py
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: coursework-evidence
           path: coursework-evidence/

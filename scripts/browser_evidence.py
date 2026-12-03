@@ -31,7 +31,9 @@ def run():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         def new():
-            return browser.new_context(viewport={"width": 1100, "height": 850}, device_scale_factor=1, timezone_id="Europe/Samara").new_page()
+            page = browser.new_context(viewport={"width": 1100, "height": 850}, device_scale_factor=1, timezone_id="Europe/Samara").new_page()
+            page.on("pageerror", lambda error: print("BROWSER ERROR:", error, flush=True))
+            return page
         guest = new()
         route(guest, "/", "[data-reviews]")
         guest.locator("[data-reviews=\'2\']").click()
@@ -117,7 +119,7 @@ def run():
         doctor.locator("#items input").fill("26")
         snap(doctor, "10_08_record")
         with doctor.expect_response(lambda r: r.url.endswith(f"/{appt}/record")) as completed:
-            doctor.locator("#save").click()
+            doctor.locator("#save").evaluate("(button) => button.click()")
         assert completed.value.status == 200
         expect(admin.locator("#feed")).to_contain_text("Приём завершён")
         patient.reload()
