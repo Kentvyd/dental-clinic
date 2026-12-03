@@ -24,6 +24,7 @@ type serviceDTO struct {
 	Name        string  `json:"name"`
 	Price       float64 `json:"price"`
 	DurationMin int     `json:"duration_min"`
+	SpecializationID *int `json:"specialization_id"`
 }
 
 type doctorDTO struct {
@@ -48,7 +49,7 @@ func (h *Handler) Specializations(w http.ResponseWriter, r *http.Request) {
 // Services возвращает прайс-лист услуг.
 func (h *Handler) Services(w http.ResponseWriter, r *http.Request) {
 	list, err := collect[serviceDTO](r.Context(), h.DB,
-		`SELECT id, name, price::float8, duration_min FROM services ORDER BY name`)
+		`SELECT id, name, price::float8, duration_min, specialization_id FROM services ORDER BY name`)
 	if err != nil {
 		serverError(w, err)
 		return

@@ -67,10 +67,12 @@ def main():
     # An empty schedule must not invalidate existing appointments.
     admin.call("/admin/doctors/1/schedule", "PUT", {"days": []}, 409)
     print("Concurrent booking, patient overlap, schedule guard: OK")
-    # Complete a seeded or newly booked consultation once, verify revenue stays fixed.
+    # Future booking must be rejected; fixture 6 is a past scheduled consultation.
     body = {"complaints": "Smoke test", "diagnosis": "Test", "notes": "", "items": [{"service_id": 2, "tooth_number": 16}]}
-    doctor.call(f"/appointments/{appt}/record", "POST", body)
     doctor.call(f"/appointments/{appt}/record", "POST", body, 409)
+    doctor.call("/appointments/6/record", "POST", body)
+    doctor.call("/appointments/6/record", "POST", body, 409)
+    print("Future completion rejected: OK")
     print("Repeated completion: OK")
 
 if __name__ == "__main__":

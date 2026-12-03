@@ -212,8 +212,9 @@ func (h *Handler) SaveRecord(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 
 	var status string
-	err = tx.QueryRow(ctx, `SELECT status FROM appointments WHERE id=$1 AND doctor_id=$2 FOR UPDATE`,
-		apptID, did).Scan(&status)
+	var startsAt time.Time
+	err = tx.QueryRow(ctx, `SELECT status, starts_at FROM appointments WHERE id=$1 AND doctor_id=$2 FOR UPDATE`,
+		apptID, did).Scan(&status, &startsAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "запись не найдена")
 		return
@@ -224,6 +225,10 @@ func (h *Handler) SaveRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	if status != "scheduled" {
 		writeError(w, http.StatusConflict, "завершить можно только запланированный приём")
+		return
+	}
+	if startsAt.After(time.Now()) {
+		writeError(w, http.StatusConflict, "приём ещё не начался")
 		return
 	}
 	var recID int

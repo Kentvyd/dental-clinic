@@ -61,6 +61,9 @@ def run():
         patient.locator("#go").click()
         expect(patient.locator("#msg")).to_have_text("неверный email или пароль")
         snap(patient, "10_13_error")
+        patient.reload()
+        patient.locator("#em").fill("ivanov@mail.ru")
+        expect(patient.locator("#msg")).to_have_text("")
         patient.locator("#pw").fill("password123")
         snap(patient, "10_04_login")
         with patient.expect_response(lambda r: r.url.endswith("/api/login")) as logged:
@@ -99,8 +102,9 @@ def run():
         admin.locator("#refresh").click()
         doctor = new()
         login(doctor, "petrov@clinic.ru")
-        doctor.locator("#day").fill(str(DAY))
-        doctor.locator(f"[data-id='{appt}']").click()
+        past_day = (datetime.now(timezone(timedelta(hours=4))) - timedelta(days=1)).date()
+        doctor.locator("#day").fill(str(past_day))
+        doctor.locator("[data-id='6']").click()
         doctor.locator("button.tooth[data-n='26']").click()
         expect(doctor.locator("#toothBox")).to_contain_text("Сохранить статус")
         doctor.locator("#st").select_option("caries")
@@ -116,11 +120,12 @@ def run():
         doctor.locator("#items select").select_option("2")
         doctor.locator("#items input").fill("26")
         snap(doctor, "10_08_record")
-        with doctor.expect_response(lambda r: r.url.endswith(f"/{appt}/record")) as completed:
+        with doctor.expect_response(lambda r: r.url.endswith("/6/record")) as completed:
             doctor.locator("#save").evaluate("(button) => button.click()")
         assert completed.value.status == 200
+        admin.locator("#adate").fill(str(past_day))
         admin.locator("#refresh").click()
-        expect(admin.locator(f"#ap-{appt}")).to_contain_text("Завершён")
+        expect(admin.locator("#ap-6")).to_contain_text("Завершён")
         admin.locator("[data-tab='doctors']").click()
         admin.locator("[data-sch='1']").click()
         expect(admin.locator("#sch-save")).to_be_visible()
@@ -129,6 +134,15 @@ def run():
         admin.locator("#addSrv").click()
         expect(admin.locator("#s-save")).to_be_visible()
         snap(admin, "10_11_services")
+        admin.locator("[data-edit='2']").click()
+        expect(admin.locator("#s-spec")).to_have_value("1")
+        admin.locator("#s-price").fill("4600")
+        with admin.expect_response(lambda r: r.url.endswith("/api/admin/services/2") and r.request.method == "PUT") as updated:
+            admin.locator("#s-save").click()
+        assert updated.value.status == 200
+        admin.locator("[data-edit='2']").click()
+        expect(admin.locator("#s-spec")).to_have_value("1")
+        expect(admin.locator("#s-price")).to_have_value("4600")
         browser.close()
         print("Real browser screenshots captured:", len(list(OUT.glob("*.png"))))
 

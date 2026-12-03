@@ -376,7 +376,7 @@ async function adminServices(box) {
       <label>Название</label><input id="s-name" value="${s ? esc(s.name) : ''}">
       <label>Цена, ₽</label><input id="s-price" type="number" min="0" value="${s ? s.price : 0}">
       <label>Длительность, мин</label><input id="s-dur" type="number" min="1" value="${s ? s.duration_min : 30}">
-      <label>Специализация (необязательно)</label><select id="s-spec"><option value="">—</option>${specs.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
+      <label>Специализация (необязательно)</label><select id="s-spec"><option value="">—</option>${specs.map(p => `<option value="${p.id}" ${s && s.specialization_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
       <p><button id="s-save">Сохранить</button></p></div>`;
     $('#s-save').onclick = async () => {
       const body = { name: $('#s-name').value, price: +$('#s-price').value, duration_min: +$('#s-dur').value, specialization_id: $('#s-spec').value ? +$('#s-spec').value : null };
