@@ -9,17 +9,15 @@ import (
 	"net/http"
 	"strconv"
 
-	"dental-clinic/internal/ws"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Handler хранит подключение к базе и хаб событий, общие для всех обработчиков.
+// Handler хранит подключение к базе общее для всех обработчиков.
 type Handler struct {
 	DB  *pgxpool.Pool
-	Hub *ws.Hub
 }
 
 // writeJSON отправляет ответ в формате JSON с нужным статусом.

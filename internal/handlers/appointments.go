@@ -19,7 +19,6 @@ type myApptDTO struct {
 	StartsAt       time.Time `json:"starts_at"`
 	EndsAt         time.Time `json:"ends_at"`
 	Status         string    `json:"status"`
-	HasReview      bool      `json:"has_review"`
 }
 
 type dayApptDTO struct {
@@ -88,7 +87,6 @@ func (h *Handler) CreateAppointment(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	h.notify(r.Context(), "created", id, "Новая запись на приём")
 	writeJSON(w, http.StatusCreated, map[string]int{"id": id})
 }
 
@@ -102,8 +100,7 @@ func (h *Handler) MyAppointments(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset := paging(r)
 	list, err := collect[myApptDTO](ctx, h.DB, `
-		SELECT a.id, a.doctor_id, du.full_name, s.name, a.starts_at, a.ends_at, a.status,
-		       EXISTS (SELECT 1 FROM reviews rv WHERE rv.appointment_id = a.id)
+		SELECT a.id, a.doctor_id, du.full_name, s.name, a.starts_at, a.ends_at, a.status
 		FROM appointments a
 		JOIN doctors d ON d.id = a.doctor_id
 		JOIN users du ON du.id = d.user_id
@@ -176,7 +173,6 @@ func (h *Handler) CancelAppointment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "запись не найдена или её уже нельзя отменить")
 		return
 	}
-	h.notify(r.Context(), "cancelled", id, "Запись отменена")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
 }
 
@@ -261,7 +257,6 @@ func (h *Handler) SaveRecord(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	h.notify(r.Context(), "completed", apptID, "Приём завершён")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "completed"})
 }
 
@@ -371,7 +366,6 @@ func (h *Handler) RescheduleAppointment(w http.ResponseWriter, r *http.Request) 
 		serverError(w, err)
 		return
 	}
-	h.notify(r.Context(), "rescheduled", id, "Запись перенесена")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "rescheduled"})
 }
 

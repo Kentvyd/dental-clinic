@@ -35,9 +35,7 @@ def run():
             page.on("pageerror", lambda error: print("BROWSER ERROR:", error, flush=True))
             return page
         guest = new()
-        route(guest, "/", "[data-reviews]")
-        guest.locator("[data-reviews=\'2\']").click()
-        guest.locator(".reviews .review").first.wait_for()
+        route(guest, "/", ".card")
         snap(guest, "10_01_home")
         route(guest, "/book?doctor=1", "#date")
         guest.locator("#date").fill(str(DAY))
@@ -76,7 +74,7 @@ def run():
 
         admin = new()
         login(admin, "admin@clinic.ru")
-        expect(admin.locator("#wsState")).to_contain_text("подключено")
+        expect(admin.locator("#refresh")).to_be_visible()
         admin.locator("#adate").fill(str(DAY))
 
         route(patient, "/book?doctor=1", "#date")
@@ -87,7 +85,7 @@ def run():
         assert created.value.status == 201
         appt = created.value.json()["id"]
         expect(patient.locator(f"[data-resched='{appt}']")).to_be_visible()
-        expect(admin.locator("#feed")).to_contain_text("Новая запись на приём")
+        admin.locator("#refresh").click()
         expect(admin.locator(f"#ap-{appt}")).to_be_visible()
         snap(admin, "10_09_admin")
         snap(patient, "10_14_created")
@@ -98,7 +96,7 @@ def run():
         with patient.expect_response(lambda r: r.url.endswith(f"/{appt}/reschedule")) as moved:
             patient.locator("#rslots button").first.click()
         assert moved.value.status == 200
-        expect(admin.locator("#feed")).to_contain_text("Запись перенесена")
+        admin.locator("#refresh").click()
         doctor = new()
         login(doctor, "petrov@clinic.ru")
         doctor.locator("#day").fill(str(DAY))
@@ -121,16 +119,8 @@ def run():
         with doctor.expect_response(lambda r: r.url.endswith(f"/{appt}/record")) as completed:
             doctor.locator("#save").evaluate("(button) => button.click()")
         assert completed.value.status == 200
-        expect(admin.locator("#feed")).to_contain_text("Приём завершён")
-        patient.reload()
-        expect(patient.locator(f"[data-review='{appt}']")).to_be_visible()
-        answers = iter(["5", "Учебный отзыв"])
-        patient.on("dialog", lambda dialog: dialog.accept(next(answers)))
-        with patient.expect_response(lambda r: r.url.endswith("/api/reviews") and r.request.method == "POST") as review:
-            patient.locator(f"[data-review='{appt}']").click()
-        assert review.value.status == 201
-        expect(patient.locator(f"[data-review='{appt}']")).to_have_count(0)
-        snap(patient, "10_15_review")
+        admin.locator("#refresh").click()
+        expect(admin.locator(f"#ap-{appt}")).to_contain_text("Завершён")
         admin.locator("[data-tab='doctors']").click()
         admin.locator("[data-sch='1']").click()
         expect(admin.locator("#sch-save")).to_be_visible()
@@ -139,9 +129,6 @@ def run():
         admin.locator("#addSrv").click()
         expect(admin.locator("#s-save")).to_be_visible()
         snap(admin, "10_11_services")
-        admin.locator("[data-tab='stats']").click()
-        expect(admin.locator("#tab")).to_contain_text("выручка")
-        snap(admin, "10_12_stats")
         browser.close()
         print("Real browser screenshots captured:", len(list(OUT.glob("*.png"))))
 

@@ -5,7 +5,7 @@
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;  -- для bcrypt-хешей в тестовых данных
 
-DROP TABLE IF EXISTS schedule_events, reviews, visit_services, visit_records, tooth_states,
+DROP TABLE IF EXISTS visit_services, visit_records, tooth_states,
     appointments, doctor_schedules, services, patients, doctors,
     specializations, users CASCADE;
 
@@ -120,30 +120,6 @@ CREATE TABLE tooth_states (
     PRIMARY KEY (patient_id, tooth_number)
 );
 
--- Журнал событий расписания для ленты администратора (сохраняется после перезагрузки страницы)
-CREATE TABLE schedule_events (
-    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    event_type     VARCHAR(20) NOT NULL,
-    appointment_id INT REFERENCES appointments(id) ON DELETE SET NULL,
-    message        TEXT NOT NULL,
-    starts_at      TIMESTAMPTZ,
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX idx_schedule_events_created ON schedule_events (created_at DESC);
-
--- Отзыв можно оставить только на свою завершённую запись (проверяется в коде сервера)
-CREATE TABLE reviews (
-    id             SERIAL PRIMARY KEY,
-    appointment_id INT NOT NULL UNIQUE REFERENCES appointments(id) ON DELETE CASCADE,
-    patient_id     INT NOT NULL REFERENCES patients(id),
-    doctor_id      INT NOT NULL REFERENCES doctors(id),
-    rating         SMALLINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
-    comment        TEXT,
-    is_hidden      BOOLEAN NOT NULL DEFAULT false,
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
 -- =====================================================
 -- Тестовые данные
 -- =====================================================
@@ -212,5 +188,3 @@ INSERT INTO tooth_states (patient_id, tooth_number, status) VALUES
     (1, 48, 'removed'),
     (1, 11, 'filling');
 
-INSERT INTO reviews (appointment_id, patient_id, doctor_id, rating, comment) VALUES
-    (3, 1, 2, 5, 'Удаление прошло быстро и безболезненно, спасибо!');

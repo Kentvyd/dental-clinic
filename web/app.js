@@ -121,35 +121,15 @@ async function teethBlock(box, patientId, editable) {
 
 // ---------- Страницы ----------
 
-// home показывает врачей с рейтингом и кнопкой «Отзывы», а также прайс-лист.
+// home показывает врачей, а также прайс-лист.
 async function home() {
   const [services, doctors] = await Promise.all([api('/services'), api('/doctors')]);
   app.innerHTML = `<h2>Наши врачи</h2><div class="cards">${doctors.map(d => `<div class="card">
       <h3>${esc(d.name)}</h3><p>${esc(d.specialization)}, стаж ${d.experience} лет</p><p>${esc(d.bio)}</p>
-      <p>★ ${d.rating || '—'} (отзывов: ${d.reviews})</p>
       <a class="btn" href="#/book?doctor=${d.id}">Записаться</a>
-      <button class="secondary" data-reviews="${d.id}">Отзывы</button>
-      <div class="reviews" id="rv-${d.id}"></div></div>`).join('')}</div>
+      </div>`).join('')}</div>
     <h2>Прайс-лист</h2><table><tr><th>Услуга</th><th>Время</th><th>Цена</th></tr>${services.map(s =>
       `<tr><td>${esc(s.name)}</td><td>${s.duration_min} мин</td><td>${s.price} ₽</td></tr>`).join('')}</table>`;
-  app.querySelectorAll('[data-reviews]').forEach(b => b.onclick = () => toggleReviews(+b.dataset.reviews, true));
-}
-
-// toggleReviews раскрывает или скрывает список отзывов о враче; администратор видит кнопку «Скрыть».
-async function toggleReviews(doctorId, toggle) {
-  const box = $('#rv-' + doctorId);
-  if (toggle && box.innerHTML) { box.innerHTML = ''; return; }
-  try {
-    const list = await api(`/doctors/${doctorId}/reviews`);
-    box.innerHTML = list.length ? list.map(r => `<div class="review">
-        <b>${esc(r.patient)}</b> ${'★'.repeat(r.rating)}<small> ${fmt(r.created_at)}</small>
-        <p>${esc(r.comment) || '<i>без комментария</i>'}</p>
-        ${me && me.role === 'admin' ? `<button class="danger" data-hide="${r.id}">Скрыть отзыв</button>` : ''}</div>`).join('')
-      : '<p class="hint">Отзывов пока нет.</p>';
-    box.querySelectorAll('[data-hide]').forEach(b => b.onclick = async () => {
-      try { await api(`/reviews/${b.dataset.hide}/hide`, 'POST'); toggleReviews(doctorId, false); } catch (e) { alert(e.message); }
-    });
-  } catch (e) { box.innerHTML = `<div class="msg">${esc(e.message)}</div>`; }
 }
 
 // book — запись в три шага: специализация, врач, свободный слот.
@@ -207,26 +187,19 @@ function authForm(register) {
   };
 }
 
-// cabinet — личный кабинет пациента: записи (отмена и перенос), отзывы и зубная формула (только просмотр).
+// cabinet — личный кабинет пациента: записи (отмена и перенос) и зубная формула (только просмотр).
 async function cabinet() {
   const list = await api('/appointments/my');
   app.innerHTML = `<h2>Мои записи</h2><table><tr><th>Дата</th><th>Врач</th><th>Статус</th><th></th></tr>${list.map(a => `<tr>
     <td>${fmt(a.starts_at)}</td><td>${esc(a.doctor)} (${esc(a.specialization)})</td><td>${APPT[a.status]}</td><td>
     ${a.status === 'scheduled' ? `<button class="secondary" data-resched="${a.id}" data-doc="${a.doctor_id}" data-minutes="${Math.round((new Date(a.ends_at) - new Date(a.starts_at)) / 60000)}">Перенести</button>
       <button class="danger" data-cancel="${a.id}">Отменить</button>` : ''}
-    ${a.status === 'completed' && !a.has_review ? `<button data-review="${a.id}">Оставить отзыв</button>` : ''}</td></tr>`).join('')}</table>
+</td></tr>`).join('')}</table>
     <div id="resched"></div><div class="msg" id="msg"></div><h2>Моя зубная формула</h2><div id="teeth"></div>`;
   app.querySelectorAll('[data-cancel]').forEach(b => b.onclick = async () => {
     try { await api(`/appointments/${b.dataset.cancel}/cancel`, 'POST'); cabinet(); } catch (e) { $('#msg').textContent = e.message; }
   });
   app.querySelectorAll('[data-resched]').forEach(b => b.onclick = () => reschedulePanel(+b.dataset.resched, +b.dataset.doc, +b.dataset.minutes));
-  app.querySelectorAll('[data-review]').forEach(b => b.onclick = async () => {
-    const rating = +prompt('Оценка от 1 до 5');
-    if (!rating) return;
-    const comment = prompt('Комментарий (необязательно)') || '';
-    try { await api('/reviews', 'POST', { appointment_id: +b.dataset.review, rating, comment }); cabinet(); }
-    catch (e) { $('#msg').textContent = e.message; }
-  });
   await teethBlock($('#teeth'), me.patient_id, false);
 }
 
@@ -299,18 +272,11 @@ async function openVisit(apptId, patientId, name, reload, editable) {
 
 // ---------- Панель администратора ----------
 
-let adminWs = null; // активное соединение веб-сокета страницы «Расписание»
 const DAYS = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
-
-// closeWs закрывает веб-сокет администратора при уходе со страницы.
-function closeWs() {
-  if (adminWs) { adminWs.onclose = null; adminWs.close(); adminWs = null; }
-}
 
 // admin рисует панель администратора с вкладками: расписание, врачи, услуги, статистика.
 async function admin(tab = 'schedule') {
-  closeWs();
-  const tabs = [['schedule', 'Расписание'], ['doctors', 'Врачи'], ['services', 'Услуги'], ['stats', 'Статистика']];
+  const tabs = [['schedule', 'Расписание'], ['doctors', 'Врачи'], ['services', 'Услуги']];
   app.innerHTML = `<h2>Администрирование</h2><div class="tabs">${tabs.map(([k, t]) =>
     `<button class="${k === tab ? '' : 'secondary'}" data-tab="${k}">${t}</button>`).join('')}</div><div id="tab"></div>`;
   app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => admin(b.dataset.tab));
@@ -318,19 +284,15 @@ async function admin(tab = 'schedule') {
   if (tab === 'schedule') await adminSchedule(box);
   else if (tab === 'doctors') await adminDoctors(box);
   else if (tab === 'services') await adminServices(box);
-  else await adminStats(box);
 }
 
-// adminSchedule показывает записи на день и ленту событий; лента хранится в базе и обновляется по веб-сокету.
+// adminSchedule получает актуальные записи через HTTP.
 async function adminSchedule(box) {
   box.innerHTML = `<div class="row" style="max-width:420px"><input type="date" id="adate" value="${today()}">
-    <span id="wsState" class="ws off">подключение…</span></div><div id="alist"></div>
-    <h3>События в реальном времени</h3><p class="hint">Нажмите на событие, чтобы открыть запись в таблице.</p>
-    <ul class="feed" id="feed"><li class="empty">Пока нет событий.</li></ul><div class="msg" id="msg"></div>`;
-  let focusId = null; // запись, выбранная в ленте событий
+    <button id="refresh">Обновить</button></div><div id="alist"></div><div class="msg" id="msg"></div>`;
   const load = async () => {
     const list = await api('/admin/appointments?date=' + $('#adate').value);
-    $('#alist').innerHTML = list.length ? `<table><tr><th>Время</th><th>Пациент</th><th>Врач</th><th>Статус</th><th></th></tr>${list.map(a => `<tr id="ap-${a.id}" class="${a.id === focusId ? 'hl' : ''}">
+    $('#alist').innerHTML = list.length ? `<table><tr><th>Время</th><th>Пациент</th><th>Врач</th><th>Статус</th><th></th></tr>${list.map(a => `<tr id="ap-${a.id}">
       <td>${new Date(a.starts_at).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Samara', hour: '2-digit', minute: '2-digit' })}</td><td>${esc(a.patient)}</td>
       <td>${esc(a.doctor)}</td><td>${APPT[a.status]}</td>
       <td>${a.status === 'scheduled' ? `<button class="danger" data-cancel="${a.id}">Отменить</button>` : ''}</td></tr>`).join('')}</table>`
@@ -338,41 +300,10 @@ async function adminSchedule(box) {
     $('#alist').querySelectorAll('[data-cancel]').forEach(b => b.onclick = async () => {
       try { await api(`/appointments/${b.dataset.cancel}/cancel`, 'POST'); load(); } catch (e) { $('#msg').textContent = e.message; }
     });
-    const row = focusId && $('#ap-' + focusId);
-    if (row) row.scrollIntoView({ block: 'center' });
   };
-  // eventLine строит строку ленты: время события, что случилось, кто, к какому врачу и на какое время.
-  const eventLine = ev => {
-    const li = document.createElement('li');
-    li.className = 'ev';
-    li.innerHTML = `<span class="t">${fmt(ev.at)}</span> — <b>${esc(ev.message)}</b>${ev.patient
-      ? `: ${esc(ev.patient)} → ${esc(ev.doctor)}, приём ${fmt(ev.starts_at)}` : ''} <small>(запись №${ev.appointment_id})</small>`;
-    li.onclick = async () => {
-      if (!ev.appointment_id) return;
-      focusId = ev.appointment_id;
-      $('#adate').value = new Date(ev.starts_at).toLocaleDateString('sv-SE', { timeZone: 'Europe/Samara' });
-      await load();
-    };
-    return li;
-  };
+  $('#adate').onchange = load;
+  $('#refresh').onclick = load;
   await load();
-  $('#adate').onchange = () => { focusId = null; load(); };
-  const state = $('#wsState'), feed = $('#feed');
-  // История событий хранится в базе: подгружаем последние записи, чтобы лента не пропадала после обновления страницы.
-  try {
-    const past = await api('/admin/events?limit=50');
-    if (past.length) feed.innerHTML = '';
-    past.forEach(ev => feed.append(eventLine(ev)));
-  } catch (e) { $('#msg').textContent = e.message; }
-  adminWs = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`);
-  adminWs.onopen = () => { state.textContent = '● подключено'; state.className = 'ws on'; };
-  adminWs.onclose = () => { state.textContent = '○ нет связи'; state.className = 'ws off'; };
-  adminWs.onmessage = e => {
-    const ev = JSON.parse(e.data);
-    feed.querySelector('.empty')?.remove();
-    feed.prepend(eventLine(ev));
-    load();
-  };
 }
 
 // adminDoctors показывает врачей и позволяет добавлять, менять, удалять их и править график.
@@ -461,20 +392,10 @@ async function adminServices(box) {
   });
 }
 
-// adminStats показывает простую статистику клиники.
-async function adminStats(box) {
-  const s = await api('/admin/stats');
-  box.innerHTML = `<div class="cards">
-    <div class="card"><h3>${s.patients}</h3>пациентов</div><div class="card"><h3>${s.doctors}</h3>врачей</div>
-    <div class="card"><h3>${s.revenue} ₽</h3>выручка по оказанным услугам</div></div>
-    <h2>Записи по статусам</h2><table>${s.appointments.map(a => `<tr><td>${APPT[a.status]}</td><td>${a.count}</td></tr>`).join('')}</table>`;
-}
-
 // router выбирает страницу по hash и проверяет доступ по роли.
 async function router() {
   const [path, query] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(query || '');
-  closeWs();
   try {
     if (path === '/logout') { await api('/logout', 'POST'); me = null; renderNav(); location.hash = '#/'; return; }
     const need = { '/cabinet': 'patient', '/doctor': 'doctor', '/admin': 'admin' }[path];
