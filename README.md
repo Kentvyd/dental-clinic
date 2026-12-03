@@ -1,4 +1,4 @@
-# Веб-приложение для стоматологической клиники (черновик курсовой)
+# Веб-приложение для стоматологической клиники «Улыбка»
 
 Клиент-серверное приложение: сервер на Go (`net/http`), база PostgreSQL, клиент на HTML/CSS/JS, зубная формула в HTML-таблице (нумерация FDI).
 
@@ -11,9 +11,9 @@
 2. Установите зависимости и запустите сервер из корня проекта:
    ```
    go mod tidy
-   go run ./cmd/server
+   JWT_SECRET="$(openssl rand -hex 32)" go run ./cmd/server
    ```
-   По умолчанию: `DATABASE_URL=postgres://postgres:postgres@localhost:5432/dental`, `PORT=8080`, `JWT_SECRET=dev-secret-change-me`.
+   По умолчанию: `DATABASE_URL=postgres://postgres:postgres@localhost:5432/dental`, `PORT=8080`, `JWT_SECRET` обязателен (не менее 32 байт случайных данных). Для Windows PowerShell: `$env:JWT_SECRET = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")`, затем `go run ./cmd/server`. За HTTPS-прокси задайте `COOKIE_SECURE=true`. Локально используйте только учебные данные.
 3. Откройте http://localhost:8080
 4. Тесты: `go test ./...`
 
@@ -49,8 +49,8 @@ web/                      клиент (index.html, app.js, style.css)
 | POST /api/appointments; GET /api/appointments/my?limit=&offset= | пациент |
 | POST /api/appointments/{id}/cancel, /reschedule | пациент (свои), админ |
 | GET /api/appointments/day?date=; POST /api/appointments/{id}/record | врач |
-| GET /api/patients/{id}/teeth, .../teeth/{n}/history | пациент (свои), врач, админ |
-| PUT /api/patients/{id}/teeth/{n} | врач |
+| GET /api/patients/{id}/teeth, .../teeth/{n}/history | пациент (свои), врач (с назначенным или завершённым приёмом) |
+| PUT /api/patients/{id}/teeth/{n} | врач с запланированным приёмом пациента |
 | POST /api/reviews | пациент (только после завершённого приёма) |
 | POST /api/reviews/{id}/hide; GET /api/admin/stats, /api/admin/appointments | админ |
 | POST, PUT, DELETE /api/admin/doctors; GET, PUT /api/admin/doctors/{id}/schedule | админ |
@@ -62,3 +62,11 @@ web/                      клиент (index.html, app.js, style.css)
 Если база уже создана раньше, выполните миграции `migrations/002_schedule_events.sql` и `migrations/003_event_starts_at.sql` (журнал событий расписания). Для новой базы достаточно `schema.sql`. В существующей базе сначала заполните отсутствующие даты рождения и пол пациентов реальными данными, затем выполните `migrations/004_patient_required.sql`. Если есть NULL, миграция завершится ошибкой без изменений. Не запускайте schema.sql на базе с нужными данными: он удаляет старые таблицы.
 
 После добавления веб-сокетов один раз выполните `go mod tidy` (подтянется github.com/gorilla/websocket).
+
+## Правила расписания и медицинских данных
+- Новая онлайн-запись — первичная консультация длительностью 30 минут. Продолжительность в прайсе — справочная длительность процедуры, а не автоматически бронируемый интервал. При переносе сохраняется исходная длительность; исторические интервалы могут быть длиннее.
+- Часовой пояс клиники: Europe/Samara, включая отображение в браузере.
+- Ограничения EXCLUDE защищают от пересечений интервалов одного врача и одного пациента; HTTP 409 при конфликте. Изменение графика не допускается, если он перестаёт покрывать будущие записи.
+- Завершение приёма выполняется один раз под блокировкой записи. Администратор управляет расписанием, но не читает зубную карту.
+- Неявка записывается в журнал и отправляется по WebSocket.
+- Для существующей базы после миграций 002–004 выполните `psql -v ON_ERROR_STOP=1 -U postgres -d dental -f migrations/005_booking_overlap.sql`. При старых пересечениях миграция откатится; не удаляйте медицинские данные автоматически.

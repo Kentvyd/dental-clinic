@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestValidTooth проверяет номера зубов по системе FDI.
@@ -86,5 +87,30 @@ func TestAdminCreateDoctorValidation(t *testing.T) {
 	h.AdminCreateDoctor(rec, httptest.NewRequest(http.MethodPost, "/api/admin/doctors", strings.NewReader(`{"email":"a@b.ru"}`)))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("ожидали 400, получили %d", rec.Code)
+	}
+}
+
+func TestBookingOverlap(t *testing.T) {
+	base := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	end := base.Add(time.Hour)
+	if !overlaps(base.Add(30*time.Minute), end.Add(30*time.Minute), base, end) {
+		t.Fatal("пересечение должно обнаруживаться")
+	}
+	if overlaps(end, end.Add(30*time.Minute), base, end) {
+		t.Fatal("соседние интервалы не пересекаются")
+	}
+}
+
+func TestRegistrationBounds(t *testing.T) {
+	if !validRegistration("patient@example.org", "password123", "Пациент", "") {
+		t.Fatal("корректные данные отклонены")
+	}
+	for _, email := range []string{"@", "a@", "Name <a@b.ru>"} {
+		if validRegistration(email, "password123", "Пациент", "") {
+			t.Errorf("некорректный email принят: %s", email)
+		}
+	}
+	if validRegistration("a@b.ru", strings.Repeat("x", 73), "Пациент", "") {
+		t.Fatal("пароль длиннее 72 байт принят")
 	}
 }

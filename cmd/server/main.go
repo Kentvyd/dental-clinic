@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"dental-clinic/internal/auth"
 	"dental-clinic/internal/handlers"
@@ -32,7 +33,17 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	auth.Init(env("JWT_SECRET", "dev-secret-change-me"))
+	zone, err := time.LoadLocation("Europe/Samara")
+	if err != nil {
+		log.Fatal(err)
+	}
+	time.Local = zone // Единый часовой пояс клиники.
+	key := os.Getenv("JWT_SECRET")
+	if len(key) < 32 {
+		log.Fatal("JWT_SECRET должен содержать не менее 32 байт случайных данных")
+	}
+	auth.Init(key)
+	auth.SetSecureCookies(os.Getenv("COOKIE_SECURE") == "true")
 	pool, err := pgxpool.New(ctx, env("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/dental"))
 	if err != nil {
 		log.Fatal(err)
@@ -63,9 +74,9 @@ func main() {
 	mux.Handle("POST /api/appointments/{id}/record", auth.Protect(h.SaveRecord, "doctor"))
 	mux.Handle("POST /api/appointments/{id}/reschedule", auth.Protect(h.RescheduleAppointment, "patient", "admin"))
 
-	mux.Handle("GET /api/patients/{id}/teeth", auth.Protect(h.GetTeeth, "patient", "doctor", "admin"))
+	mux.Handle("GET /api/patients/{id}/teeth", auth.Protect(h.GetTeeth, "patient", "doctor"))
 	mux.Handle("PUT /api/patients/{id}/teeth/{n}", auth.Protect(h.SetTooth, "doctor"))
-	mux.Handle("GET /api/patients/{id}/teeth/{n}/history", auth.Protect(h.ToothHistory, "patient", "doctor", "admin"))
+	mux.Handle("GET /api/patients/{id}/teeth/{n}/history", auth.Protect(h.ToothHistory, "patient", "doctor"))
 
 	mux.Handle("POST /api/reviews", auth.Protect(h.CreateReview, "patient"))
 	mux.Handle("POST /api/reviews/{id}/hide", auth.Protect(h.HideReview, "admin"))
@@ -86,7 +97,7 @@ func main() {
 
 	srv := &http.Server{Addr: ":" + env("PORT", "8080"), Handler: auth.Logging(auth.CSRF(mux))}
 
-	go worker.Run(ctx, pool, time.Hour)
+	go worker.Run(ctx, pool, h.Hub, time.Hour)
 
 	done := make(chan struct{})
 	go func() {

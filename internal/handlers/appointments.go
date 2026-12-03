@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 	"time"
 
@@ -18,6 +17,7 @@ type myApptDTO struct {
 	Doctor         string    `json:"doctor"`
 	Specialization string    `json:"specialization"`
 	StartsAt       time.Time `json:"starts_at"`
+	EndsAt         time.Time `json:"ends_at"`
 	Status         string    `json:"status"`
 	HasReview      bool      `json:"has_review"`
 }
@@ -49,7 +49,16 @@ func (h *Handler) CreateAppointment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	free, err := h.slotFree(ctx, in.DoctorID, in.StartsAt)
+	tx, err := h.DB.Begin(ctx)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if !lockDoctor(w, ctx, tx, in.DoctorID) {
+		return
+	}
+	free, err := slotFree(ctx, tx, in.DoctorID, in.StartsAt, slotMinutes*time.Minute, 0)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -64,14 +73,18 @@ func (h *Handler) CreateAppointment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id int
-	err = h.DB.QueryRow(ctx, `INSERT INTO appointments (patient_id, doctor_id, starts_at, ends_at)
+	err = tx.QueryRow(ctx, `INSERT INTO appointments (patient_id, doctor_id, starts_at, ends_at)
 		VALUES ($1, $2, $3, $4) RETURNING id`, pid, in.DoctorID, in.StartsAt,
 		in.StartsAt.Add(slotMinutes*time.Minute)).Scan(&id)
-	if isUnique(err) {
+	if isBookingConflict(err) {
 		writeError(w, http.StatusConflict, "это время уже занято")
 		return
 	}
 	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if err = tx.Commit(ctx); err != nil {
 		serverError(w, err)
 		return
 	}
@@ -89,7 +102,7 @@ func (h *Handler) MyAppointments(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset := paging(r)
 	list, err := collect[myApptDTO](ctx, h.DB, `
-		SELECT a.id, a.doctor_id, du.full_name, s.name, a.starts_at, a.status,
+		SELECT a.id, a.doctor_id, du.full_name, s.name, a.starts_at, a.ends_at, a.status,
 		       EXISTS (SELECT 1 FROM reviews rv WHERE rv.appointment_id = a.id)
 		FROM appointments a
 		JOIN doctors d ON d.id = a.doctor_id
@@ -213,8 +226,8 @@ func (h *Handler) SaveRecord(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	if status == "cancelled" || status == "no_show" {
-		writeError(w, http.StatusConflict, "приём отменён или пропущен")
+	if status != "scheduled" {
+		writeError(w, http.StatusConflict, "завершить можно только запланированный приём")
 		return
 	}
 	var recID int
@@ -253,10 +266,10 @@ func (h *Handler) SaveRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 // slotFree проверяет, что время t входит в список свободных слотов врача.
-func (h *Handler) slotFree(ctx context.Context, doctorID int, t time.Time) (bool, error) {
+func slotFree(ctx context.Context, db slotQuerier, doctorID int, t time.Time, duration time.Duration, excludeID int) (bool, error) {
 	local := t.In(time.Local)
 	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
-	slots, err := h.freeSlots(ctx, doctorID, day)
+	slots, err := freeSlots(ctx, db, doctorID, day, duration, excludeID)
 	if err != nil {
 		return false, err
 	}
@@ -265,12 +278,6 @@ func (h *Handler) slotFree(ctx context.Context, doctorID int, t time.Time) (bool
 			return true, nil
 		}
 	}
-	first := "нет"
-	if len(slots) > 0 {
-		first = slots[0].Format(time.RFC3339)
-	}
-	log.Printf("slotFree: слот недоступен: врач=%d, запрошено=%s, день=%s, свободных слотов=%d, первый=%s",
-		doctorID, t.Format(time.RFC3339), day.Format(time.RFC3339), len(slots), first)
 	return false, nil
 }
 
@@ -294,8 +301,15 @@ func (h *Handler) RescheduleAppointment(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	var doctorID, patientID int
 	var status string
-	err := h.DB.QueryRow(ctx, `SELECT doctor_id, patient_id, status FROM appointments WHERE id=$1`, id).
-		Scan(&doctorID, &patientID, &status)
+	var startsAt, endsAt time.Time
+	tx, err := h.DB.Begin(ctx)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, `SELECT doctor_id, patient_id, status, starts_at, ends_at FROM appointments WHERE id=$1`, id).
+		Scan(&doctorID, &patientID, &status, &startsAt, &endsAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "запись не найдена")
 		return
@@ -315,7 +329,22 @@ func (h *Handler) RescheduleAppointment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "перенести можно только запланированную запись")
 		return
 	}
-	free, err := h.slotFree(ctx, doctorID, in.StartsAt)
+	if !lockDoctor(w, ctx, tx, doctorID) {
+		return
+	}
+	// Повторно читаем запись после блокировки врача: параллельный перенос мог изменить её.
+	err = tx.QueryRow(ctx, `SELECT status, starts_at, ends_at FROM appointments WHERE id=$1 FOR UPDATE`, id).
+		Scan(&status, &startsAt, &endsAt)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if status != "scheduled" {
+		writeError(w, http.StatusConflict, "запись уже изменилась")
+		return
+	}
+	duration := endsAt.Sub(startsAt)
+	free, err := slotFree(ctx, tx, doctorID, in.StartsAt, duration, id)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -324,9 +353,9 @@ func (h *Handler) RescheduleAppointment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "это время недоступно")
 		return
 	}
-	_, err = h.DB.Exec(ctx, `UPDATE appointments SET starts_at=$2, ends_at=$3
-		WHERE id=$1 AND status='scheduled'`, id, in.StartsAt, in.StartsAt.Add(slotMinutes*time.Minute))
-	if isUnique(err) {
+	tag, err := tx.Exec(ctx, `UPDATE appointments SET starts_at=$2, ends_at=$3
+		WHERE id=$1 AND status='scheduled'`, id, in.StartsAt, in.StartsAt.Add(duration))
+	if isBookingConflict(err) {
 		writeError(w, http.StatusConflict, "это время уже занято")
 		return
 	}
@@ -334,6 +363,29 @@ func (h *Handler) RescheduleAppointment(w http.ResponseWriter, r *http.Request) 
 		serverError(w, err)
 		return
 	}
+	if tag.RowsAffected() != 1 {
+		writeError(w, http.StatusConflict, "запись уже изменилась")
+		return
+	}
+	if err = tx.Commit(ctx); err != nil {
+		serverError(w, err)
+		return
+	}
 	h.notify(r.Context(), "rescheduled", id, "Запись перенесена")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "rescheduled"})
+}
+
+// lockDoctor сериализует запись, перенос и изменение графика одного врача.
+func lockDoctor(w http.ResponseWriter, ctx context.Context, tx pgx.Tx, doctorID int) bool {
+	var id int
+	err := tx.QueryRow(ctx, `SELECT id FROM doctors WHERE id=$1 FOR UPDATE`, doctorID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "врач не найден")
+		return false
+	}
+	if err != nil {
+		serverError(w, err)
+		return false
+	}
+	return true
 }

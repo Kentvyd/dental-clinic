@@ -1,0 +1,72 @@
+name: Coursework checks
+on:
+  push:
+    branches: [coursework-fixes]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: dental
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d dental"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/dental?sslmode=disable
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - run: go mod tidy
+      - run: go test ./...
+      - run: go vet ./...
+      - run: node --check web/app.js
+      - run: psql -h localhost -U postgres -d dental -v ON_ERROR_STOP=1 -f migrations/schema.sql
+      - name: HTTP smoke tests
+        run: |
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          go build -o /tmp/dental-server ./cmd/server
+          /tmp/dental-server > /tmp/dental-server.log 2>&1 &
+          trap 'cat /tmp/dental-server.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/api/specializations; then break; fi
+            sleep 1
+          done
+          python3 scripts/smoke_test.py
+      - name: Browser evidence
+        run: |
+          psql -h localhost -U postgres -d dental -v ON_ERROR_STOP=1 -f migrations/schema.sql
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          go build -o /tmp/dental-evidence ./cmd/server
+          PORT=8081 /tmp/dental-evidence > /tmp/dental-evidence.log 2>&1 &
+          # Existing smoke-test server is on 8080. Use a fresh server on 8081.
+          trap 'cat /tmp/dental-evidence.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8081/api/specializations; then break; fi
+            sleep 1
+          done
+          mkdir -p coursework-evidence/source
+          cp -r cmd internal migrations web scripts go.mod go.sum README.md coursework-evidence/source/
+          BASE_URL=http://localhost:8081 python3 scripts/browser_evidence.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coursework-evidence
+          path: coursework-evidence/

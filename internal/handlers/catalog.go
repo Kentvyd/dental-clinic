@@ -109,13 +109,24 @@ func (h *Handler) DoctorReviews(w http.ResponseWriter, r *http.Request) {
 }
 
 // freeSlots считает свободное время врача на день: рабочие часы минус занятые и прошедшие слоты.
-func (h *Handler) freeSlots(ctx context.Context, doctorID int, day time.Time) ([]time.Time, error) {
+type slotQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+type bookingInterval struct { start, end time.Time }
+
+func overlaps(start, end, otherStart, otherEnd time.Time) bool {
+	return start.Before(otherEnd) && otherStart.Before(end)
+}
+
+func freeSlots(ctx context.Context, db slotQuerier, doctorID int, day time.Time, duration time.Duration, excludeID int) ([]time.Time, error) {
 	wd := int(day.Weekday())
 	if wd == 0 {
 		wd = 7
 	}
 	var from, to string
-	err := h.DB.QueryRow(ctx, `SELECT to_char(start_time, 'HH24:MI'), to_char(end_time, 'HH24:MI')
+	err := db.QueryRow(ctx, `SELECT to_char(start_time, 'HH24:MI'), to_char(end_time, 'HH24:MI')
 		FROM doctor_schedules WHERE doctor_id=$1 AND weekday=$2`, doctorID, wd).Scan(&from, &to)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return []time.Time{}, nil
@@ -129,20 +140,20 @@ func (h *Handler) freeSlots(ctx context.Context, doctorID int, day time.Time) ([
 	begin := time.Date(day.Year(), day.Month(), day.Day(), sh, sm, 0, 0, day.Location())
 	end := time.Date(day.Year(), day.Month(), day.Day(), eh, em, 0, 0, day.Location())
 
-	rows, err := h.DB.Query(ctx, `SELECT starts_at FROM appointments
-		WHERE doctor_id=$1 AND status IN ('scheduled','completed') AND starts_at >= $2 AND starts_at < $3`,
-		doctorID, day, day.AddDate(0, 0, 1))
+	rows, err := db.Query(ctx, `SELECT starts_at, ends_at FROM appointments
+		WHERE doctor_id=$1 AND status IN ('scheduled','completed') AND starts_at < $3 AND ends_at > $2 AND id <> $4`,
+		doctorID, day, day.AddDate(0, 0, 1), excludeID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	booked := map[int64]bool{}
+	var booked []bookingInterval
 	for rows.Next() {
-		var t time.Time
-		if err := rows.Scan(&t); err != nil {
+		var b bookingInterval
+		if err := rows.Scan(&b.start, &b.end); err != nil {
 			return nil, err
 		}
-		booked[t.Unix()] = true
+		booked = append(booked, b)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -150,8 +161,19 @@ func (h *Handler) freeSlots(ctx context.Context, doctorID int, day time.Time) ([
 
 	slots := []time.Time{}
 	step := slotMinutes * time.Minute
-	for t := begin; !t.Add(step).After(end); t = t.Add(step) {
-		if t.After(time.Now()) && !booked[t.Unix()] {
+	now := time.Now()
+	for t := begin; !t.Add(duration).After(end); t = t.Add(step) {
+		if !t.After(now) {
+			continue
+		}
+		free := true
+		for _, b := range booked {
+			if overlaps(t, t.Add(duration), b.start, b.end) {
+				free = false
+				break
+			}
+		}
+		if free {
 			slots = append(slots, t)
 		}
 	}
@@ -170,7 +192,15 @@ func (h *Handler) Slots(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "дата должна быть в формате ГГГГ-ММ-ДД")
 		return
 	}
-	slots, err := h.freeSlots(r.Context(), id, day)
+	minutes := slotMinutes
+	if raw := r.URL.Query().Get("minutes"); raw != "" {
+		minutes, err = strconv.Atoi(raw)
+		if err != nil || minutes < 1 || minutes > 1440 {
+			writeError(w, http.StatusBadRequest, "некорректная длительность")
+			return
+		}
+	}
+	slots, err := freeSlots(r.Context(), h.DB, id, day, time.Duration(minutes)*time.Minute, 0)
 	if err != nil {
 		serverError(w, err)
 		return

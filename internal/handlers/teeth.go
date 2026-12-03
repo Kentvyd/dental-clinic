@@ -22,15 +22,26 @@ type historyDTO struct {
 	Diagnosis string    `json:"diagnosis"`
 }
 
-// canView разрешает пациенту смотреть только свою карту, а врачу и администратору — любую.
+// canView: пациент видит свою карту, врач — карту пациента со своим действующим или завершённым приёмом.
 func (h *Handler) canView(w http.ResponseWriter, r *http.Request, patientID int) bool {
 	u := auth.User(r)
-	if u.Role == "patient" {
-		pid, err := h.patientID(r.Context(), u.UserID)
-		if err != nil || pid != patientID {
-			writeError(w, http.StatusForbidden, "нет доступа к карте другого пациента")
-			return false
-		}
+	var allowed bool
+	var err error
+	switch u.Role {
+	case "patient":
+		err = h.DB.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM patients WHERE id=$1 AND user_id=$2)`, patientID, u.UserID).Scan(&allowed)
+	case "doctor":
+		err = h.DB.QueryRow(r.Context(), `SELECT EXISTS (
+			SELECT 1 FROM appointments a JOIN doctors d ON d.id=a.doctor_id
+			WHERE a.patient_id=$1 AND d.user_id=$2 AND a.status IN ('scheduled','completed'))`, patientID, u.UserID).Scan(&allowed)
+	}
+	if err != nil {
+		serverError(w, err)
+		return false
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, "нет доступа к медицинской карте")
+		return false
 	}
 	return true
 }
@@ -72,12 +83,20 @@ func (h *Handler) SetTooth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "статус: healthy, caries, filling, crown или removed")
 		return
 	}
-	_, err := h.DB.Exec(r.Context(), `INSERT INTO tooth_states (patient_id, tooth_number, status)
-		VALUES ($1, $2, $3)
+	// Проверка принадлежности и запись выполняются одним SQL-выражением.
+	tag, err := h.DB.Exec(r.Context(), `INSERT INTO tooth_states (patient_id, tooth_number, status)
+		SELECT $1, $2, $3 WHERE EXISTS (
+			SELECT 1 FROM appointments a JOIN doctors d ON d.id=a.doctor_id
+			WHERE a.patient_id=$1 AND d.user_id=$4 AND a.status='scheduled'
+			FOR UPDATE OF a)
 		ON CONFLICT (patient_id, tooth_number) DO UPDATE SET status = EXCLUDED.status, updated_at = now()`,
-		pid, n, in.Status)
+		pid, n, in.Status, auth.User(r).UserID)
 	if err != nil {
 		serverError(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusForbidden, "изменение доступно только врачу с запланированным приёмом пациента")
 		return
 	}
 	writeJSON(w, http.StatusOK, toothDTO{Tooth: n, Status: in.Status})

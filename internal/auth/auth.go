@@ -27,6 +27,10 @@ type Claims struct {
 }
 
 var secret []byte
+var secureCookies bool
+
+// SetSecureCookies включает Secure для работы за HTTPS-прокси.
+func SetSecureCookies(enabled bool) { secureCookies = enabled }
 
 // Init задаёт секретный ключ, которым подписываются токены.
 func Init(key string) { secret = []byte(key) }
@@ -58,7 +62,7 @@ func newToken(userID int, role string) (string, error) {
 func parseToken(s string) (*Claims, error) {
 	c := &Claims{}
 	t, err := jwt.ParseWithClaims(s, c, func(*jwt.Token) (any, error) { return secret, nil },
-		jwt.WithValidMethods([]string{"HS256"}))
+		jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 	if err != nil || !t.Valid {
 		return nil, errors.New("недействительный токен")
 	}
@@ -76,16 +80,16 @@ func StartSession(w http.ResponseWriter, userID int, role string) error {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: "token", Value: tok, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, MaxAge: 86400})
+		SameSite: http.SameSiteLaxMode, Secure: secureCookies, MaxAge: 86400})
 	http.SetCookie(w, &http.Cookie{Name: "csrf", Value: hex.EncodeToString(raw), Path: "/",
-		SameSite: http.SameSiteLaxMode, MaxAge: 86400})
+		SameSite: http.SameSiteLaxMode, Secure: secureCookies, MaxAge: 86400})
 	return nil
 }
 
 // EndSession удаляет cookie сессии (выход из системы).
 func EndSession(w http.ResponseWriter) {
 	for _, n := range []string{"token", "csrf"} {
-		http.SetCookie(w, &http.Cookie{Name: n, Value: "", Path: "/", MaxAge: -1})
+		http.SetCookie(w, &http.Cookie{Name: n, Value: "", Path: "/", Secure: secureCookies, HttpOnly: n == "token", SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	}
 }
 
